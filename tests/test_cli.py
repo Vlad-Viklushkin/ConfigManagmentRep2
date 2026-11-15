@@ -8,6 +8,7 @@ import sys
 import unittest
 
 from depviz import cli
+from fake_registry import packument, start_registry
 from helpers import VALID_TOML, write_temp
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -34,7 +35,7 @@ class TestMain(unittest.TestCase):
     def test_prints_all_parameters(self):
         """Все параметры выводятся в формате ключ-значение."""
         path = write_temp(self, VALID_TOML)
-        code, out, err = run_main("--config", path)
+        code, out, err = run_main("--config", path, "--show-config")
         self.assertEqual(code, cli.EXIT_OK)
         self.assertEqual(err, "")
         self.assertEqual(
@@ -51,7 +52,7 @@ class TestMain(unittest.TestCase):
     def test_short_option(self):
         """Короткая опция -c работает так же, как --config."""
         path = write_temp(self, VALID_TOML)
-        code, out, _ = run_main("-c", path)
+        code, out, _ = run_main("-c", path, "--show-config")
         self.assertEqual(code, cli.EXIT_OK)
         self.assertIn("package_name", out)
 
@@ -77,6 +78,103 @@ class TestMain(unittest.TestCase):
             with self.assertRaises(SystemExit) as ctx:
                 cli.main(["--bogus"])
         self.assertEqual(ctx.exception.code, 2)
+
+
+def registry_config(testcase, registry_url, name="pkg", version="2.0.0"):
+    """Создает файл конфигурации, указывающий на локальный реестр.
+
+    Args:
+        testcase: экземпляр ``unittest.TestCase``.
+        registry_url: адрес реестра.
+        name: имя пакета.
+        version: версия пакета.
+
+    Returns:
+        Путь к файлу конфигурации.
+    """
+    text = (
+        f'package_name = "{name}"\n'
+        f'repository = "{registry_url}"\n'
+        "test_mode = false\n"
+        f'version = "{version}"\n'
+        'output_file = "graph.png"\n'
+    )
+    return write_temp(testcase, text)
+
+
+DOCUMENT = packument(
+    {"1.0.0": {}, "2.0.0": {"left": "^1.0.0", "right": "~2.1.0"}}
+)
+
+
+class TestDependenciesOutput(unittest.TestCase):
+    """Вывод прямых зависимостей (этап 2)."""
+
+    def test_prints_direct_dependencies(self):
+        """Прямые зависимости выводятся списком."""
+        registry = start_registry(self, {"/pkg": DOCUMENT})
+        path = registry_config(self, registry.url)
+        code, out, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_OK, err)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "Прямые зависимости pkg@2.0.0 (2):",
+                "  left: ^1.0.0",
+                "  right: ~2.1.0",
+            ],
+        )
+
+    def test_no_dependencies(self):
+        """Для пакета без зависимостей выводится соответствующая строка."""
+        registry = start_registry(self, {"/pkg": DOCUMENT})
+        path = registry_config(self, registry.url, version="1.0.0")
+        code, out, _ = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(out.strip(), "Прямые зависимости pkg@1.0.0: нет")
+
+    def test_unknown_package(self):
+        """Неизвестный пакет: код 3, сообщение в stderr."""
+        registry = start_registry(self, {})
+        path = registry_config(self, registry.url)
+        code, out, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_REPOSITORY_ERROR)
+        self.assertEqual(out, "")
+        self.assertIn("Ошибка репозитория", err)
+        self.assertIn("404", err)
+
+    def test_unknown_version(self):
+        """Неизвестная версия: код 3."""
+        registry = start_registry(self, {"/pkg": DOCUMENT})
+        path = registry_config(self, registry.url, version="9.9.9")
+        code, _, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_REPOSITORY_ERROR)
+        self.assertIn("9.9.9", err)
+
+    def test_unreachable_repository(self):
+        """Недоступный реестр: код 3 без traceback."""
+        registry = start_registry(self, {})
+        url = registry.url
+        registry.stop()
+        path = registry_config(self, url)
+        code, _, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_REPOSITORY_ERROR)
+        self.assertNotIn("Traceback", err)
+
+    def test_test_mode_not_supported_yet(self):
+        """Тестовый режим на этом этапе сообщает об ограничении."""
+        path = write_temp(
+            self,
+            VALID_TOML.replace("false", "true")
+            .replace('"express"', '"A"')
+            .replace(
+                '"https://registry.npmjs.org"',
+                '"examples/test_repo.txt"',
+            ),
+        )
+        code, _, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_CONFIG_ERROR)
+        self.assertIn("test_mode", err)
 
 
 class TestFormatValue(unittest.TestCase):
@@ -115,15 +213,29 @@ class TestEndToEnd(unittest.TestCase):
 
     def test_default_config(self):
         """Конфигурация config.toml из корня репозитория валидна."""
-        result = self.run_module()
+        result = self.run_module("--show-config")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('package_name = "express"', result.stdout)
 
     def test_test_mode_example(self):
         """Пример для тестового режима валиден."""
-        result = self.run_module("-c", "examples/config_test_mode.toml")
+        result = self.run_module(
+            "-c", "examples/config_test_mode.toml", "--show-config"
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("test_mode = true", result.stdout)
+
+    def test_real_examples_are_valid(self):
+        """Конфигурации реальных пакетов из examples/real валидны."""
+        folder = os.path.join(ROOT, "examples", "real")
+        names = sorted(os.listdir(folder))
+        self.assertTrue(names)
+        for name in names:
+            with self.subTest(name=name):
+                result = self.run_module(
+                    "-c", f"examples/real/{name}", "--show-config"
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_all_invalid_examples_fail(self):
         """Все примеры из examples/invalid завершаются ошибкой."""

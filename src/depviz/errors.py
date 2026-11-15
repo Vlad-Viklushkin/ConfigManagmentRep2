@@ -16,3 +16,7 @@ class ConfigError(Exception):
         """
         self.problems = list(problems)
         super().__init__("; ".join(self.problems))
+
+
+class RepositoryError(Exception):
+    """Ошибка получения данных из репозитория пакетов."""

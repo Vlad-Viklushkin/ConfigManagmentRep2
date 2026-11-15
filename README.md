@@ -20,17 +20,25 @@
 | Этап | Содержание | Статус |
 |------|------------|--------|
 | 1 | Минимальный прототип с конфигурацией | выполнен |
-| 2 | Сбор данных о прямых зависимостях | — |
+| 2 | Сбор данных о прямых зависимостях | выполнен |
 | 3 | Основные операции (BFS, циклы, тестовый режим) | — |
 | 4 | Дополнительные операции (порядок загрузки) | — |
 | 5 | Визуализация (D2, PNG) | — |
 
-### Что делает приложение на этапе 1
+### Что делает приложение
 
-1. Читает конфигурационный файл TOML.
+1. Читает конфигурационный файл TOML (этап 1).
 2. Проверяет каждый параметр и сообщает обо **всех** найденных ошибках
-   сразу.
-3. При успехе выводит все параметры в формате `ключ = значение`.
+   сразу (этап 1). С флагом `--show-config` выводит параметры в формате
+   `ключ = значение` и завершает работу.
+3. Обращается к реестру npm по HTTP (модуль `urllib` из стандартной
+   библиотеки) и выводит **прямые зависимости** заданной версии пакета
+   (этап 2). Менеджеры пакетов и сторонние библиотеки не используются.
+
+Данные берутся из документа пакета `GET <repository>/<имя>`; для имён со
+scope символ `/` кодируется (`@babel/core` -> `@babel%2Fcore`). Читается
+поле `dependencies` выбранной версии; `devDependencies`,
+`optionalDependencies` и `peerDependencies` не учитываются.
 
 ## 2. Описание функций и настроек
 
@@ -63,6 +71,7 @@ output_file = "graph.png"
 |----------|----------|
 | `-c`, `--config ПУТЬ` | Путь к TOML-конфигурации (по умолчанию `config.toml`) |
 | `--version` | Показать версию приложения |
+| `--show-config` | Вывести параметры конфигурации и завершить работу |
 | `-h`, `--help` | Справка |
 
 ### Коды завершения
@@ -72,6 +81,7 @@ output_file = "graph.png"
 | 0 | Успех |
 | 1 | Ошибка конфигурации (сообщения выводятся в stderr) |
 | 2 | Неверные аргументы командной строки |
+| 3 | Ошибка репозитория: сеть, HTTP, пакет или версия не найдены |
 
 ### Обработка ошибок
 
@@ -92,11 +102,15 @@ TOML, файл не в кодировке UTF-8, отсутствующие и �
 │   ├── cli.py            # аргументы, вывод, коды завершения
 │   ├── config.py         # чтение TOML, объект Config
 │   ├── validators.py     # проверки отдельных параметров
-│   └── errors.py         # ConfigError
+│   ├── fetch.py          # загрузка JSON по HTTP
+│   ├── npm.py            # репозиторий npm: прямые зависимости
+│   └── errors.py         # ConfigError, RepositoryError
 ├── tests/                # модульные и сквозные тесты (unittest)
+│   └── fake_registry.py  # локальный HTTP-сервер, имитирующий npm
 └── examples/
     ├── config_test_mode.toml
     ├── test_repo.txt     # файл тестового репозитория (формат — этап 3)
+    ├── real/             # конфигурации реальных npm-пакетов
     └── invalid/          # конфигурации с ошибками для демонстрации
 ```
 
@@ -108,7 +122,8 @@ TOML, файл не в кодировке UTF-8, отсутствующие и �
 ```bash
 make test            # запустить все тесты
 make run             # запустить с config.toml
-make run CONFIG=examples/config_test_mode.toml
+make run CONFIG=examples/real/chalk.toml
+make show-config     # вывести параметры config.toml
 make demo-errors     # показать обработку ошибок на examples/invalid/
 make clean           # удалить кэш Python
 ```
@@ -118,14 +133,37 @@ make clean           # удалить кэш Python
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 PYTHONPATH=src python3 -m depviz --config config.toml
+PYTHONPATH=src python3 -m depviz --config config.toml --show-config
 ```
 
 ## 4. Примеры использования
 
-### Успешный запуск
+### Прямые зависимости (этап 2)
+
+Требуется доступ в интернет. Формат вывода для пакета с двумя прямыми
+зависимостями (`make run CONFIG=examples/real/chalk.toml`):
 
 ```console
-$ make run
+$ make run CONFIG=examples/real/chalk.toml
+Прямые зависимости chalk@4.1.2 (2):
+  ansi-styles: ^4.1.0
+  supports-color: ^7.1.0
+```
+
+Ошибки репозитория (код завершения 3, traceback не выводится):
+
+```console
+$ python3 -m depviz -c config_with_unknown_package.toml
+Ошибка репозитория: не найдено (HTTP 404): https://registry.npmjs.org/no-such-pkg-xyz
+```
+
+Тесты этапа не обращаются к реальному реестру: они поднимают локальный
+HTTP-сервер (`tests/fake_registry.py`), имитирующий протокол npm.
+
+### Параметры конфигурации (этап 1)
+
+```console
+$ python3 -m depviz --show-config
 package_name = "express"
 repository = "https://registry.npmjs.org"
 test_mode = false
@@ -133,10 +171,10 @@ version = "4.18.2"
 output_file = "graph.png"
 ```
 
-### Тестовый режим
+### Тестовый режим (параметры)
 
 ```console
-$ make run CONFIG=examples/config_test_mode.toml
+$ python3 -m depviz -c examples/config_test_mode.toml --show-config
 package_name = "A"
 repository = "examples/test_repo.txt"
 test_mode = true

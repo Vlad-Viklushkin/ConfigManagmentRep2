@@ -6,11 +6,13 @@ import sys
 
 from depviz import __version__
 from depviz.config import load_config
-from depviz.errors import ConfigError
+from depviz.errors import ConfigError, RepositoryError
+from depviz.npm import NpmRepository
 
 DEFAULT_CONFIG = "config.toml"
 EXIT_OK = 0
 EXIT_CONFIG_ERROR = 1
+EXIT_REPOSITORY_ERROR = 3
 
 
 def build_parser():
@@ -28,6 +30,11 @@ def build_parser():
         "--config",
         default=DEFAULT_CONFIG,
         help=f"путь к TOML-конфигурации (по умолчанию {DEFAULT_CONFIG})",
+    )
+    parser.add_argument(
+        "--show-config",
+        action="store_true",
+        help="вывести параметры конфигурации и завершить работу",
     )
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"
@@ -71,6 +78,45 @@ def print_errors(problems, stream):
         print(f"  - {problem}", file=stream)
 
 
+def print_dependencies(config, dependencies, stream):
+    """Выводит прямые зависимости пакета.
+
+    Args:
+        config: объект ``Config``.
+        dependencies: словарь "имя -> диапазон версий".
+        stream: поток вывода.
+    """
+    title = f"{config.package_name}@{config.version}"
+    if not dependencies:
+        print(f"Прямые зависимости {title}: нет", file=stream)
+        return
+    print(f"Прямые зависимости {title} ({len(dependencies)}):", file=stream)
+    for name, spec in dependencies.items():
+        print(f"  {name}: {spec}", file=stream)
+
+
+def run_dependencies(config, stream):
+    """Получает и выводит прямые зависимости пакета.
+
+    Args:
+        config: объект ``Config``.
+        stream: поток вывода.
+
+    Raises:
+        ConfigError: если выбран режим тестового репозитория.
+        RepositoryError: если данные получить не удалось.
+    """
+    if config.test_mode:
+        raise ConfigError(
+            ["test_mode: тестовый репозиторий пока не поддерживается"]
+        )
+    repository = NpmRepository(config.repository)
+    dependencies = repository.declared_dependencies(
+        config.package_name, config.version
+    )
+    print_dependencies(config, dependencies, stream)
+
+
 def main(argv=None):
     """Запускает приложение.
 
@@ -83,8 +129,14 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
         config = load_config(args.config)
+        if args.show_config:
+            print_config(config, sys.stdout)
+        else:
+            run_dependencies(config, sys.stdout)
     except ConfigError as exc:
         print_errors(exc.problems, sys.stderr)
         return EXIT_CONFIG_ERROR
-    print_config(config, sys.stdout)
+    except RepositoryError as exc:
+        print(f"Ошибка репозитория: {exc}", file=sys.stderr)
+        return EXIT_REPOSITORY_ERROR
     return EXIT_OK

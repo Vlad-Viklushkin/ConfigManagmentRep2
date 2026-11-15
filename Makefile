@@ -3,10 +3,13 @@ CONFIG ?= config.toml
 
 export PYTHONPATH := src
 
-.PHONY: run test demo-errors clean
+.PHONY: run show-config test demo-errors clean
 
 run:
 	$(PYTHON) -m depviz --config $(CONFIG)
+
+show-config:
+	$(PYTHON) -m depviz --config $(CONFIG) --show-config
 
 test:
 	$(PYTHON) -m unittest discover -s tests -v
@@ -14,7 +17,7 @@ test:
 demo-errors:
 	@for f in examples/invalid/*.toml; do \
 		echo "== $$f"; \
-		$(PYTHON) -m depviz --config $$f; \
+		$(PYTHON) -m depviz --config $$f --show-config; \
 		echo "код завершения: $$?"; \
 	done; true
 
