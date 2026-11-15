@@ -6,8 +6,11 @@ import sys
 
 from depviz import __version__
 from depviz.config import load_config
+from depviz.cycles import find_cycles
 from depviz.errors import ConfigError, RepositoryError
-from depviz.npm import NpmRepository
+from depviz.graph import build_graph
+from depviz.repository import open_repository
+from depviz.report import cycle_lines, graph_lines
 
 DEFAULT_CONFIG = "config.toml"
 EXIT_OK = 0
@@ -78,43 +81,34 @@ def print_errors(problems, stream):
         print(f"  - {problem}", file=stream)
 
 
-def print_dependencies(config, dependencies, stream):
-    """Выводит прямые зависимости пакета.
+def print_lines(lines, stream):
+    """Выводит строки в поток.
 
     Args:
-        config: объект ``Config``.
-        dependencies: словарь "имя -> диапазон версий".
+        lines: итерируемый набор строк.
         stream: поток вывода.
     """
-    title = f"{config.package_name}@{config.version}"
-    if not dependencies:
-        print(f"Прямые зависимости {title}: нет", file=stream)
-        return
-    print(f"Прямые зависимости {title} ({len(dependencies)}):", file=stream)
-    for name, spec in dependencies.items():
-        print(f"  {name}: {spec}", file=stream)
+    for line in lines:
+        print(line, file=stream)
 
 
-def run_dependencies(config, stream):
-    """Получает и выводит прямые зависимости пакета.
+def run_graph(config, stream):
+    """Строит граф зависимостей и выводит его вместе с циклами.
 
     Args:
         config: объект ``Config``.
         stream: поток вывода.
 
     Raises:
-        ConfigError: если выбран режим тестового репозитория.
         RepositoryError: если данные получить не удалось.
     """
-    if config.test_mode:
-        raise ConfigError(
-            ["test_mode: тестовый репозиторий пока не поддерживается"]
-        )
-    repository = NpmRepository(config.repository)
-    dependencies = repository.declared_dependencies(
-        config.package_name, config.version
-    )
-    print_dependencies(config, dependencies, stream)
+    repository = open_repository(config)
+    version = None if config.test_mode else config.version
+    graph = build_graph(repository, config.package_name, version)
+    print_lines(graph_lines(graph), stream)
+    print_lines(cycle_lines(graph, find_cycles(graph)), stream)
+    for warning in repository.warnings:
+        print(f"Предупреждение: {warning}", file=sys.stderr)
 
 
 def main(argv=None):
@@ -132,7 +126,7 @@ def main(argv=None):
         if args.show_config:
             print_config(config, sys.stdout)
         else:
-            run_dependencies(config, sys.stdout)
+            run_graph(config, sys.stdout)
     except ConfigError as exc:
         print_errors(exc.problems, sys.stderr)
         return EXIT_CONFIG_ERROR

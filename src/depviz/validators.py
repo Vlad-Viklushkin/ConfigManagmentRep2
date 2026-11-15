@@ -8,6 +8,8 @@ import os
 import re
 from urllib.parse import urlparse
 
+from depviz.semver import VERSION_RE
+
 MAX_NPM_NAME_LENGTH = 214
 URL_SCHEMES = ("http", "https")
 OUTPUT_EXTENSION = ".png"
@@ -16,11 +18,6 @@ NPM_NAME_RE = re.compile(
     r"(@[a-z0-9-~][a-z0-9-._~]*/)?[a-z0-9-~][a-z0-9-._~]*"
 )
 TEST_NAME_RE = re.compile(r"[A-Z]+")
-SEMVER_RE = re.compile(
-    r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
-    r"(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?"
-    r"(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?"
-)
 
 
 def _require_text(value):
@@ -141,7 +138,7 @@ def validate_version(value):
         ValueError: если версия не соответствует SemVer.
     """
     _require_text(value)
-    if not SEMVER_RE.fullmatch(value):
+    if not VERSION_RE.fullmatch(value):
         raise ValueError("ожидается версия в формате SemVer, например 1.2.3")
     return value
 

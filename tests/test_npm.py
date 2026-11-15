@@ -106,6 +106,70 @@ class TestNpmRepository(unittest.TestCase):
         self.assertEqual(calls, ["https://r.example/@babel%2Fcore"])
 
 
+class TestResolve(unittest.TestCase):
+    """Выбор версий и зависимости с версиями."""
+
+    doc = packument(
+        {
+            "1.0.0": {},
+            "1.4.0": {"dep": "^1.0.0", "ext": "git+https://x/y.git"},
+            "2.0.0": {},
+        },
+        tags={"latest": "2.0.0", "next": "1.4.0"},
+    )
+
+    def make(self):
+        """Создает репозиторий, отдающий doc для любого пакета.
+
+        Returns:
+            Объект ``NpmRepository``.
+        """
+        return NpmRepository("https://r.example", lambda url: self.doc)
+
+    def test_resolve_range(self):
+        """Диапазон разрешается в наибольшую подходящую версию."""
+        self.assertEqual(self.make().resolve("p", "^1.0.0"), "1.4.0")
+
+    def test_resolve_tag(self):
+        """Тег из dist-tags разрешается в его версию."""
+        self.assertEqual(self.make().resolve("p", "latest"), "2.0.0")
+        self.assertEqual(self.make().resolve("p", "next"), "1.4.0")
+
+    def test_resolve_no_match(self):
+        """Если версии нет, возникает RepositoryError."""
+        with self.assertRaises(RepositoryError):
+            self.make().resolve("p", "^9.0.0")
+
+    def test_resolve_unsupported_spec(self):
+        """Требование не в формате SemVer вызывает ValueError."""
+        for spec in ("github:user/repo", "file:../x", "npm:a@1", "x/y"):
+            with self.subTest(spec=spec):
+                with self.assertRaises(ValueError):
+                    self.make().resolve("p", spec)
+
+    def test_unsupported_spec_does_not_hit_network(self):
+        """Для ссылки документ пакета не запрашивается."""
+        calls = []
+        repo = NpmRepository("https://r.example", calls.append)
+        with self.assertRaises(ValueError):
+            repo.resolve("p", "git+https://x/y.git")
+        self.assertEqual(calls, [])
+
+    def test_resolve_unknown_tag(self):
+        """Неизвестный тег вызывает ValueError."""
+        with self.assertRaises(ValueError):
+            self.make().resolve("p", "beta")
+
+    def test_dependencies_skip_unsupported(self):
+        """Неподдерживаемые зависимости пропускаются с предупреждением."""
+        repo = self.make()
+        self.assertEqual(
+            repo.dependencies("p", "1.4.0"), [("dep", "1.4.0")]
+        )
+        self.assertEqual(len(repo.warnings), 1)
+        self.assertIn("ext", repo.warnings[0])
+
+
 class TestFetchJson(unittest.TestCase):
     """Загрузка JSON по HTTP с локальным сервером."""
 

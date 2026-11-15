@@ -1,9 +1,13 @@
 """Работа с репозиторием npm: получение данных о зависимостях."""
 
+import re
 from urllib.parse import quote
 
 from depviz.errors import RepositoryError
 from depviz.fetch import fetch_json
+from depviz.semver import max_satisfying, parse_range
+
+TAG_RE = re.compile(r"[A-Za-z][A-Za-z0-9._-]*")
 
 
 def read_dependencies(manifest, name, version):
@@ -37,6 +41,7 @@ class NpmRepository:
 
     Attributes:
         url: адрес реестра без завершающего слеша.
+        warnings: предупреждения о пропущенных зависимостях.
     """
 
     def __init__(self, url, fetch=fetch_json):
@@ -47,6 +52,7 @@ class NpmRepository:
             fetch: функция загрузки JSON (подменяется в тестах).
         """
         self.url = url.rstrip("/")
+        self.warnings = []
         self._fetch = fetch
         self._cache = {}
 
@@ -104,3 +110,83 @@ class NpmRepository:
                 f"версия {version} пакета {name} не найдена"
             )
         return read_dependencies(manifest, name, version)
+
+    def _resolve_tag(self, name, spec):
+        """Разрешает тег (например, ``latest``) в версию.
+
+        Args:
+            name: имя пакета.
+            spec: предполагаемый тег.
+
+        Returns:
+            Версия, на которую указывает тег.
+
+        Raises:
+            ValueError: если требование не похоже на тег или тега нет.
+        """
+        if not TAG_RE.fullmatch(spec):
+            raise ValueError("неподдерживаемое требование")
+        tags = self.packument(name).get("dist-tags") or {}
+        if spec not in tags:
+            raise ValueError("неизвестный тег")
+        return tags[spec]
+
+    def resolve(self, name, spec):
+        """Выбирает версию пакета, подходящую под требование.
+
+        Документ пакета запрашивается, только если требование
+        является диапазоном SemVer или тегом.
+
+        Args:
+            name: имя пакета.
+            spec: диапазон версий npm либо тег (например, ``latest``).
+
+        Returns:
+            Строка с выбранной версией: наибольшая версия, подходящая
+            под диапазон, либо версия тега из ``dist-tags``.
+
+        Raises:
+            ValueError: если требование не является диапазоном SemVer
+                или тегом (ссылка на git, файл, алиас и т. п.).
+            RepositoryError: если подходящей версии нет.
+        """
+        try:
+            parse_range(spec)
+        except ValueError:
+            return self._resolve_tag(name, spec)
+        versions = self.packument(name).get("versions") or {}
+        found = max_satisfying(versions, spec)
+        if found is None:
+            raise RepositoryError(
+                f"для пакета {name} нет версии, подходящей под '{spec}'"
+            )
+        return found
+
+    def dependencies(self, name, version):
+        """Возвращает прямые зависимости с выбранными версиями.
+
+        Зависимости, чье требование не удается разобрать (например,
+        ссылки на git), пропускаются, а причина записывается в
+        ``warnings``.
+
+        Args:
+            name: имя пакета.
+            version: точная версия пакета.
+
+        Returns:
+            Список пар (имя зависимости, выбранная версия).
+
+        Raises:
+            RepositoryError: если данные получить не удалось.
+        """
+        result = []
+        declared = self.declared_dependencies(name, version)
+        for dep, spec in declared.items():
+            try:
+                result.append((dep, self.resolve(dep, spec)))
+            except ValueError:
+                self.warnings.append(
+                    f"пропущена зависимость {dep} пакета {name}@{version}: "
+                    f"неподдерживаемое требование '{spec}'"
+                )
+        return result

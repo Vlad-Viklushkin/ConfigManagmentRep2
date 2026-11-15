@@ -102,36 +102,60 @@ def registry_config(testcase, registry_url, name="pkg", version="2.0.0"):
     return write_temp(testcase, text)
 
 
-DOCUMENT = packument(
-    {"1.0.0": {}, "2.0.0": {"left": "^1.0.0", "right": "~2.1.0"}}
-)
+REGISTRY = {
+    "/pkg": packument(
+        {
+            "1.0.0": {},
+            "2.0.0": {"left": "^1.0.0", "right": "~2.1.0"},
+            "3.0.0": {"left": "^1.0.0", "ext": "git+https://x/y.git"},
+        }
+    ),
+    "/left": packument({"1.0.0": {}, "1.1.0": {"right": "^2.0.0"}}),
+    "/right": packument(
+        {"2.1.0": {"left": "^1.0.0"}, "2.1.5": {"left": "^1.0.0"}}
+    ),
+}
 
 
-class TestDependenciesOutput(unittest.TestCase):
-    """Вывод прямых зависимостей (этап 2)."""
+class TestGraphOutput(unittest.TestCase):
+    """Вывод графа зависимостей (этап 3), реальный режим."""
 
-    def test_prints_direct_dependencies(self):
-        """Прямые зависимости выводятся списком."""
-        registry = start_registry(self, {"/pkg": DOCUMENT})
+    def test_transitive_graph_with_cycle(self):
+        """Граф включает транзитивные зависимости и находит цикл."""
+        registry = start_registry(self, REGISTRY)
         path = registry_config(self, registry.url)
         code, out, err = run_main("-c", path)
         self.assertEqual(code, cli.EXIT_OK, err)
         self.assertEqual(
             out.splitlines(),
             [
-                "Прямые зависимости pkg@2.0.0 (2):",
-                "  left: ^1.0.0",
-                "  right: ~2.1.0",
+                "Граф зависимостей pkg@2.0.0: пакетов 3, связей 4",
+                "pkg@2.0.0 -> left@1.1.0, right@2.1.5",
+                "left@1.1.0 -> right@2.1.5",
+                "right@2.1.5 -> left@1.1.0",
+                "Циклические зависимости (1):",
+                "  left@1.1.0, right@2.1.5",
             ],
         )
 
     def test_no_dependencies(self):
-        """Для пакета без зависимостей выводится соответствующая строка."""
-        registry = start_registry(self, {"/pkg": DOCUMENT})
+        """Пакет без зависимостей дает граф из одного узла."""
+        registry = start_registry(self, REGISTRY)
         path = registry_config(self, registry.url, version="1.0.0")
         code, out, _ = run_main("-c", path)
         self.assertEqual(code, cli.EXIT_OK)
-        self.assertEqual(out.strip(), "Прямые зависимости pkg@1.0.0: нет")
+        self.assertIn("пакетов 1, связей 0", out)
+        self.assertIn("pkg@1.0.0 -> (нет зависимостей)", out)
+
+    def test_unsupported_dependency_warning(self):
+        """Зависимость-ссылка пропускается с предупреждением в stderr."""
+        registry = start_registry(self, REGISTRY)
+        path = registry_config(self, registry.url, version="3.0.0")
+        code, out, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertNotIn("ext", out)
+        self.assertIn("Предупреждение", err)
+        self.assertIn("ext", err)
 
     def test_unknown_package(self):
         """Неизвестный пакет: код 3, сообщение в stderr."""
@@ -145,11 +169,21 @@ class TestDependenciesOutput(unittest.TestCase):
 
     def test_unknown_version(self):
         """Неизвестная версия: код 3."""
-        registry = start_registry(self, {"/pkg": DOCUMENT})
+        registry = start_registry(self, REGISTRY)
         path = registry_config(self, registry.url, version="9.9.9")
         code, _, err = run_main("-c", path)
         self.assertEqual(code, cli.EXIT_REPOSITORY_ERROR)
         self.assertIn("9.9.9", err)
+
+    def test_unknown_transitive_dependency(self):
+        """Недоступная транзитивная зависимость: код 3."""
+        documents = dict(REGISTRY)
+        del documents["/right"]
+        registry = start_registry(self, documents)
+        path = registry_config(self, registry.url)
+        code, _, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_REPOSITORY_ERROR)
+        self.assertIn("/right", err)
 
     def test_unreachable_repository(self):
         """Недоступный реестр: код 3 без traceback."""
@@ -161,20 +195,87 @@ class TestDependenciesOutput(unittest.TestCase):
         self.assertEqual(code, cli.EXIT_REPOSITORY_ERROR)
         self.assertNotIn("Traceback", err)
 
-    def test_test_mode_not_supported_yet(self):
-        """Тестовый режим на этом этапе сообщает об ограничении."""
+
+class TestTestMode(unittest.TestCase):
+    """Режим тестового репозитория (этап 3)."""
+
+    def run_case(self, case):
+        """Запускает пример из examples/test_cases.
+
+        Args:
+            case: имя каталога примера.
+
+        Returns:
+            Кортеж (код завершения, stdout, stderr).
+        """
+        return run_main("-c", f"examples/test_cases/{case}/config.toml")
+
+    def test_chain(self):
+        """Цепочка зависимостей."""
+        code, out, _ = self.run_case("chain")
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "Граф зависимостей A: пакетов 4, связей 3",
+                "A -> B",
+                "B -> C",
+                "C -> D",
+                "D -> (нет зависимостей)",
+                "Циклические зависимости: нет",
+            ],
+        )
+
+    def test_diamond(self):
+        """Ромб: общий пакет учитывается один раз."""
+        _, out, _ = self.run_case("diamond")
+        self.assertIn("пакетов 4, связей 4", out)
+        self.assertIn("Циклические зависимости: нет", out)
+
+    def test_cycle(self):
+        """Цикл обнаруживается, программа завершается."""
+        code, out, _ = self.run_case("cycle")
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertIn("Циклические зависимости (1):", out)
+        self.assertIn("  A, B, C", out)
+
+    def test_self_loop(self):
+        """Зависимость от самого себя."""
+        _, out, _ = self.run_case("self_loop")
+        self.assertIn("A -> A, B", out)
+        self.assertIn("  A\n", out)
+
+    def test_disconnected(self):
+        """Недостижимые из корня пакеты в граф не попадают."""
+        _, out, _ = self.run_case("disconnected")
+        self.assertIn("пакетов 2, связей 1", out)
+        self.assertNotIn("X", out)
+
+    def test_root_missing_in_file(self):
+        """Корневой пакет отсутствует в файле: код 3."""
+        repo = write_temp(self, "B:\n", suffix=".txt")
         path = write_temp(
             self,
-            VALID_TOML.replace("false", "true")
-            .replace('"express"', '"A"')
-            .replace(
-                '"https://registry.npmjs.org"',
-                '"examples/test_repo.txt"',
-            ),
+            f'package_name = "A"\nrepository = "{repo}"\n'
+            'test_mode = true\nversion = "1.0.0"\n'
+            'output_file = "g.png"\n',
         )
         code, _, err = run_main("-c", path)
-        self.assertEqual(code, cli.EXIT_CONFIG_ERROR)
-        self.assertIn("test_mode", err)
+        self.assertEqual(code, cli.EXIT_REPOSITORY_ERROR)
+        self.assertIn("не описан", err)
+
+    def test_broken_repository_file(self):
+        """Некорректный файл репозитория: код 3 с номером строки."""
+        repo = write_temp(self, "A: B\n", suffix=".txt")
+        path = write_temp(
+            self,
+            f'package_name = "A"\nrepository = "{repo}"\n'
+            'test_mode = true\nversion = "1.0.0"\n'
+            'output_file = "g.png"\n',
+        )
+        code, _, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_REPOSITORY_ERROR)
+        self.assertIn("B", err)
 
 
 class TestFormatValue(unittest.TestCase):
