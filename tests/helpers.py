@@ -30,3 +30,30 @@ def write_temp(testcase, text, suffix=".toml"):
         handle.write(text)
     testcase.addCleanup(os.remove, handle.name)
     return handle.name
+
+
+def read_text(path):
+    """Читает текстовый файл целиком.
+
+    Args:
+        path: путь к файлу.
+
+    Returns:
+        Содержимое файла.
+    """
+    with open(path, encoding="utf-8") as stream:
+        return stream.read()
+
+
+def with_option(testcase, path, option):
+    """Создает копию конфигурации с дополнительной строкой.
+
+    Args:
+        testcase: экземпляр ``unittest.TestCase``.
+        path: путь к исходной конфигурации.
+        option: строка TOML, добавляемая в конец (например, mode).
+
+    Returns:
+        Путь к временной копии конфигурации.
+    """
+    return write_temp(testcase, read_text(path) + option + "\n")

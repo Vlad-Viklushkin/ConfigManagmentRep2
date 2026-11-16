@@ -5,6 +5,8 @@ from dataclasses import dataclass
 
 from depviz.errors import ConfigError
 from depviz.validators import (
+    DEFAULT_MODE,
+    validate_mode,
     validate_output_file,
     validate_package_name,
     validate_repository,
@@ -12,13 +14,14 @@ from depviz.validators import (
     validate_version,
 )
 
-PARAM_NAMES = (
+REQUIRED_PARAMS = (
     "package_name",
     "repository",
     "test_mode",
     "version",
     "output_file",
 )
+PARAM_NAMES = REQUIRED_PARAMS + ("mode",)
 
 
 @dataclass(frozen=True)
@@ -31,6 +34,7 @@ class Config:
         test_mode: ``True`` - работа с файловым тестовым репозиторием.
         version: версия пакета.
         output_file: имя файла с изображением графа.
+        mode: режим вывода результата (необязательный параметр).
     """
 
     package_name: str
@@ -38,6 +42,7 @@ class Config:
     test_mode: bool
     version: str
     output_file: str
+    mode: str = DEFAULT_MODE
 
     def as_pairs(self):
         """Возвращает параметры как список пар (ключ, значение).
@@ -87,7 +92,7 @@ def _structure_problems(raw):
     ]
     problems += [
         f"{name}: обязательный параметр не задан"
-        for name in PARAM_NAMES
+        for name in REQUIRED_PARAMS
         if name not in raw
     ]
     return problems
@@ -113,6 +118,21 @@ def _check(problems, validator, raw, key, *extra):
     except ValueError as exc:
         problems.append(f"{key}: {exc}")
         return None
+
+
+def raw_mode(problems, raw):
+    """Проверяет необязательный параметр mode.
+
+    Args:
+        problems: список, в который добавляется описание проблемы.
+        raw: словарь с данными конфигурации.
+
+    Returns:
+        Режим из конфигурации либо значение по умолчанию.
+    """
+    if "mode" not in raw:
+        return DEFAULT_MODE
+    return _check(problems, validate_mode, raw, "mode")
 
 
 def build_config(raw):
@@ -141,6 +161,7 @@ def build_config(raw):
         "output_file": _check(
             problems, validate_output_file, raw, "output_file"
         ),
+        "mode": raw_mode(problems, raw),
     }
     if problems:
         raise ConfigError(problems)

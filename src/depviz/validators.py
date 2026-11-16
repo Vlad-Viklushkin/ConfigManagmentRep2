@@ -13,6 +13,8 @@ from depviz.semver import VERSION_RE
 MAX_NPM_NAME_LENGTH = 214
 URL_SCHEMES = ("http", "https")
 OUTPUT_EXTENSION = ".png"
+MODES = ("graph", "load-order", "compare")
+DEFAULT_MODE = "graph"
 
 NPM_NAME_RE = re.compile(
     r"(@[a-z0-9-~][a-z0-9-._~]*/)?[a-z0-9-~][a-z0-9-._~]*"
@@ -165,4 +167,23 @@ def validate_output_file(value):
     directory = os.path.dirname(value)
     if directory and not os.path.isdir(directory):
         raise ValueError(f"каталог не существует: {directory}")
+    return value
+
+
+def validate_mode(value):
+    """Проверяет режим вывода результата.
+
+    Args:
+        value: значение из конфигурации.
+
+    Returns:
+        Название режима.
+
+    Raises:
+        ValueError: если режим не входит в ``MODES``.
+    """
+    _require_text(value)
+    if value not in MODES:
+        allowed = ", ".join(MODES)
+        raise ValueError(f"допустимые режимы: {allowed}")
     return value

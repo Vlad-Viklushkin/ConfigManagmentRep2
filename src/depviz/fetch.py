@@ -56,6 +56,7 @@ def fetch_json(url, opener=urllib.request.urlopen):
         with opener(request, timeout=TIMEOUT_SECONDS) as response:
             return json.load(response)
     except HTTPError as exc:
+        exc.close()
         raise RepositoryError(_http_message(url, exc.code)) from None
     except URLError as exc:
         raise RepositoryError(

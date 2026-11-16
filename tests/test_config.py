@@ -4,7 +4,13 @@ import os
 import tempfile
 import unittest
 
-from depviz.config import Config, build_config, load_config, read_toml
+from depviz.config import (
+    PARAM_NAMES,
+    Config,
+    build_config,
+    load_config,
+    read_toml,
+)
 from depviz.errors import ConfigError
 from helpers import VALID_TOML, write_temp
 
@@ -65,7 +71,28 @@ class TestBuildConfig(unittest.TestCase):
     def test_as_pairs_order(self):
         """Параметры перечисляются в фиксированном порядке."""
         keys = [key for key, _ in build_config(dict(VALID_RAW)).as_pairs()]
-        self.assertEqual(keys, list(VALID_RAW))
+        self.assertEqual(keys, list(PARAM_NAMES))
+
+    def test_mode_defaults_to_graph(self):
+        """Параметр mode необязателен, по умолчанию graph."""
+        self.assertEqual(build_config(dict(VALID_RAW)).mode, "graph")
+
+    def test_mode_values(self):
+        """Допустимые режимы принимаются."""
+        for mode in ("graph", "load-order", "compare"):
+            with self.subTest(mode=mode):
+                raw = dict(VALID_RAW, mode=mode)
+                self.assertEqual(build_config(raw).mode, mode)
+
+    def test_invalid_mode(self):
+        """Неизвестный режим и неверный тип отклоняются."""
+        for mode in ("fast", "", 1, True):
+            with self.subTest(mode=mode):
+                with self.assertRaises(ConfigError) as ctx:
+                    build_config(dict(VALID_RAW, mode=mode))
+                self.assertTrue(
+                    ctx.exception.problems[0].startswith("mode")
+                )
 
     def test_missing_keys_reported(self):
         """Отсутствующие параметры перечисляются все сразу."""

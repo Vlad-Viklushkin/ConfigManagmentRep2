@@ -6,10 +6,11 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 from depviz import cli
 from fake_registry import packument, start_registry
-from helpers import VALID_TOML, write_temp
+from helpers import VALID_TOML, with_option, write_temp
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -46,6 +47,7 @@ class TestMain(unittest.TestCase):
                 "test_mode = false",
                 'version = "4.18.2"',
                 'output_file = "graph.png"',
+                'mode = "graph"',
             ],
         )
 
@@ -278,6 +280,101 @@ class TestTestMode(unittest.TestCase):
         self.assertIn("B", err)
 
 
+class TestModes(unittest.TestCase):
+    """Режимы load-order и compare (этап 4)."""
+
+    def run_case(self, name):
+        """Запускает пример из examples/test_cases.
+
+        Args:
+            name: путь вида ``каталог/файл`` без расширения.
+
+        Returns:
+            Кортеж (код завершения, stdout, stderr).
+        """
+        return run_main("-c", f"examples/test_cases/{name}.toml")
+
+    def test_load_order_diamond(self):
+        """Порядок загрузки ромба."""
+        code, out, _ = self.run_case("diamond/order")
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "Порядок загрузки для A (зависимости раньше зависимых):",
+                "  1. D",
+                "  2. B",
+                "  3. C",
+                "  4. A (корень)",
+            ],
+        )
+
+    def test_load_order_with_cycle(self):
+        """Для цикла выводится порядок и пояснение."""
+        code, out, _ = self.run_case("cycle/order")
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertIn("  1. C", out)
+        self.assertIn("Циклические зависимости (1):", out)
+        self.assertIn("Порядок внутри циклов выбран условно.", out)
+
+    def test_load_order_tree(self):
+        """Порядок загрузки сложного графа."""
+        _, out, _ = self.run_case("tree/order")
+        lines = out.splitlines()[1:]
+        names = [line.split(". ")[1].split()[0] for line in lines]
+        self.assertEqual(names, list("GDEBFCA"))
+
+    def test_load_order_real_mode(self):
+        """Порядок загрузки для реестра с версиями."""
+        registry = start_registry(self, REGISTRY)
+        path = registry_config(self, registry.url)
+        path = with_option(self, path, 'mode = "load-order"')
+        code, out, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_OK, err)
+        self.assertIn("  3. pkg@2.0.0 (корень)", out)
+
+    def test_compare_requires_real_mode(self):
+        """Сравнение с npm недоступно в тестовом режиме."""
+        path = with_option(
+            self, "examples/test_cases/chain/config.toml", 'mode = "compare"'
+        )
+        code, _, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_CONFIG_ERROR)
+        self.assertIn("test_mode", err)
+
+    def test_compare_with_fake_npm(self):
+        """Сравнение: отчет строится по lock-файлу подставного npm."""
+        registry = start_registry(self, REGISTRY)
+        path = registry_config(self, registry.url)
+        path = with_option(self, path, 'mode = "compare"')
+        lock = {
+            "packages": {
+                "": {},
+                "node_modules/pkg": {"version": "2.0.0"},
+                "node_modules/left": {"version": "1.1.0"},
+                "node_modules/right": {"version": "2.1.5"},
+                "node_modules/extra": {"version": "1.0.0"},
+            }
+        }
+        with mock.patch("depviz.cli.run_npm_lock", return_value=lock):
+            code, out, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_OK, err)
+        self.assertIn("Пакетов: depviz=3, npm=4", out)
+        self.assertIn("Только в npm: extra", out)
+        self.assertIn("Различия версий: нет", out)
+
+    def test_compare_npm_error(self):
+        """Ошибка npm превращается в код 3."""
+        registry = start_registry(self, REGISTRY)
+        path = registry_config(self, registry.url)
+        path = with_option(self, path, 'mode = "compare"')
+        error = cli.RepositoryError("npm не найден")
+        with mock.patch("depviz.cli.run_npm_lock", side_effect=error):
+            code, _, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_REPOSITORY_ERROR)
+        self.assertIn("npm не найден", err)
+
+
 class TestFormatValue(unittest.TestCase):
     """Форматирование значений."""
 
@@ -327,16 +424,17 @@ class TestEndToEnd(unittest.TestCase):
         self.assertIn("test_mode = true", result.stdout)
 
     def test_real_examples_are_valid(self):
-        """Конфигурации реальных пакетов из examples/real валидны."""
-        folder = os.path.join(ROOT, "examples", "real")
-        names = sorted(os.listdir(folder))
-        self.assertTrue(names)
-        for name in names:
-            with self.subTest(name=name):
-                result = self.run_module(
-                    "-c", f"examples/real/{name}", "--show-config"
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
+        """Конфигурации реальных пакетов валидны."""
+        for group in ("real", "compare"):
+            folder = os.path.join(ROOT, "examples", group)
+            names = sorted(os.listdir(folder))
+            self.assertTrue(names)
+            for name in names:
+                with self.subTest(group=group, name=name):
+                    result = self.run_module(
+                        "-c", f"examples/{group}/{name}", "--show-config"
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_all_invalid_examples_fail(self):
         """Все примеры из examples/invalid завершаются ошибкой."""

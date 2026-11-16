@@ -38,3 +38,23 @@ def cycle_lines(graph, cycles):
     for cycle in cycles:
         lines.append("  " + ", ".join(graph.label(name) for name in cycle))
     return lines
+
+
+def order_lines(graph, order):
+    """Формирует строки с порядком загрузки.
+
+    Args:
+        graph: объект ``DependencyGraph``.
+        order: результат ``load_order``.
+
+    Returns:
+        Список строк: заголовок и нумерованный список пакетов.
+    """
+    lines = [
+        f"Порядок загрузки для {graph.label(graph.root)} "
+        "(зависимости раньше зависимых):"
+    ]
+    for number, name in enumerate(order, start=1):
+        suffix = " (корень)" if name == graph.root else ""
+        lines.append(f"{number:>3}. {graph.label(name)}{suffix}")
+    return lines

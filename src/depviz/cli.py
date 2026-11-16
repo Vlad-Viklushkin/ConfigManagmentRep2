@@ -6,16 +6,16 @@ import sys
 
 from depviz import __version__
 from depviz.config import load_config
+from depviz.compare import compare_graph, comparison_lines
+from depviz.compare import lock_versions, run_npm_lock
 from depviz.cycles import find_cycles
 from depviz.errors import ConfigError, RepositoryError
-from depviz.graph import build_graph
+from depviz.exitcodes import EXIT_CONFIG_ERROR, EXIT_OK, EXIT_REPOSITORY_ERROR
+from depviz.graph import build_graph, load_order
 from depviz.repository import open_repository
-from depviz.report import cycle_lines, graph_lines
+from depviz.report import cycle_lines, graph_lines, order_lines
 
 DEFAULT_CONFIG = "config.toml"
-EXIT_OK = 0
-EXIT_CONFIG_ERROR = 1
-EXIT_REPOSITORY_ERROR = 3
 
 
 def build_parser():
@@ -92,6 +92,34 @@ def print_lines(lines, stream):
         print(line, file=stream)
 
 
+def make_graph(config):
+    """Создает репозиторий по конфигурации и строит граф.
+
+    Args:
+        config: объект ``Config``.
+
+    Returns:
+        Кортеж (репозиторий, граф).
+
+    Raises:
+        RepositoryError: если данные получить не удалось.
+    """
+    repository = open_repository(config)
+    version = None if config.test_mode else config.version
+    graph = build_graph(repository, config.package_name, version)
+    return repository, graph
+
+
+def print_warnings(repository):
+    """Выводит предупреждения репозитория в stderr.
+
+    Args:
+        repository: репозиторий с атрибутом ``warnings``.
+    """
+    for warning in repository.warnings:
+        print(f"Предупреждение: {warning}", file=sys.stderr)
+
+
 def run_graph(config, stream):
     """Строит граф зависимостей и выводит его вместе с циклами.
 
@@ -102,13 +130,56 @@ def run_graph(config, stream):
     Raises:
         RepositoryError: если данные получить не удалось.
     """
-    repository = open_repository(config)
-    version = None if config.test_mode else config.version
-    graph = build_graph(repository, config.package_name, version)
+    repository, graph = make_graph(config)
     print_lines(graph_lines(graph), stream)
     print_lines(cycle_lines(graph, find_cycles(graph)), stream)
-    for warning in repository.warnings:
-        print(f"Предупреждение: {warning}", file=sys.stderr)
+    print_warnings(repository)
+
+
+def run_load_order(config, stream):
+    """Выводит порядок загрузки зависимостей пакета.
+
+    Args:
+        config: объект ``Config``.
+        stream: поток вывода.
+
+    Raises:
+        RepositoryError: если данные получить не удалось.
+    """
+    repository, graph = make_graph(config)
+    print_lines(order_lines(graph, load_order(graph)), stream)
+    cycles = find_cycles(graph)
+    if cycles:
+        print_lines(cycle_lines(graph, cycles), stream)
+        print("Порядок внутри циклов выбран условно.", file=stream)
+    print_warnings(repository)
+
+
+def run_compare(config, stream):
+    """Сравнивает граф с результатом реального менеджера npm.
+
+    Args:
+        config: объект ``Config``.
+        stream: поток вывода.
+
+    Raises:
+        ConfigError: если выбран тестовый режим.
+        RepositoryError: если данные получить не удалось.
+    """
+    if config.test_mode:
+        raise ConfigError(["mode: сравнение с npm требует test_mode = false"])
+    repository, graph = make_graph(config)
+    lock = run_npm_lock(config.package_name, config.version, config.repository)
+    result = compare_graph(graph, lock_versions(lock))
+    print_lines(comparison_lines(graph, result), stream)
+    print_warnings(repository)
+
+
+HANDLERS = {
+    "graph": run_graph,
+    "load-order": run_load_order,
+    "compare": run_compare,
+}
 
 
 def main(argv=None):
@@ -126,7 +197,7 @@ def main(argv=None):
         if args.show_config:
             print_config(config, sys.stdout)
         else:
-            run_graph(config, sys.stdout)
+            HANDLERS[config.mode](config, sys.stdout)
     except ConfigError as exc:
         print_errors(exc.problems, sys.stderr)
         return EXIT_CONFIG_ERROR

@@ -66,3 +66,32 @@ def build_graph(repository, root, version=None):
                 graph.versions[dep] = dep_version
                 queue.append(dep)
     return graph
+
+
+def load_order(graph):
+    """Вычисляет порядок загрузки пакетов.
+
+    Пакет идет после всех своих зависимостей (обратный порядок обхода
+    в глубину); зависимости обходятся в порядке объявления. Обход
+    итеративный. Обратная связь внутри цикла игнорируется, поэтому
+    порядок внутри цикла выбран условно.
+
+    Args:
+        graph: объект ``DependencyGraph``.
+
+    Returns:
+        Список имен пакетов; корневой пакет - последний.
+    """
+    order = []
+    started = {graph.root}
+    stack = [(graph.root, iter(graph.edges[graph.root]))]
+    while stack:
+        name, neighbours = stack[-1]
+        child = next(neighbours, None)
+        if child is None:
+            stack.pop()
+            order.append(name)
+        elif child not in started:
+            started.add(child)
+            stack.append((child, iter(graph.edges[child])))
+    return order
