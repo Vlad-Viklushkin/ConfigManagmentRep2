@@ -2,18 +2,24 @@
 
 import argparse
 import json
+import os
 import sys
 
 from depviz import __version__
 from depviz.config import load_config
-from depviz.compare import compare_graph, comparison_lines
-from depviz.compare import lock_versions, run_npm_lock
-from depviz.cycles import find_cycles
-from depviz.errors import ConfigError, RepositoryError
-from depviz.exitcodes import EXIT_CONFIG_ERROR, EXIT_OK, EXIT_REPOSITORY_ERROR
+from depviz.compare import compare_graph, comparison_lines, edge_lines
+from depviz.compare import lock_edges, lock_versions, run_npm_lock
+from depviz.cycles import cycle_edges, find_cycles
+from depviz.d2 import to_d2
+from depviz.errors import ConfigError, RenderError, RepositoryError
+from depviz.exitcodes import EXIT_CONFIG_ERROR, EXIT_OK
+from depviz.exitcodes import EXIT_RENDER_ERROR, EXIT_REPOSITORY_ERROR
 from depviz.graph import build_graph, load_order
 from depviz.repository import open_repository
+from depviz.render import render_png, write_text
 from depviz.report import cycle_lines, graph_lines, order_lines
+from depviz.report import reverse_lines
+from depviz.reverse import all_dependents, conflicts
 
 DEFAULT_CONFIG = "config.toml"
 
@@ -106,18 +112,28 @@ def make_graph(config):
     """
     repository = open_repository(config)
     version = None if config.test_mode else config.version
-    graph = build_graph(repository, config.package_name, version)
+    graph = build_graph(
+        repository, config.package_name, version, config.version
+    )
     return repository, graph
 
 
-def print_warnings(repository):
-    """Выводит предупреждения репозитория в stderr.
+def print_warnings(repository, graph):
+    """Выводит предупреждения репозитория и графа в stderr.
 
     Args:
         repository: репозиторий с атрибутом ``warnings``.
+        graph: объект ``DependencyGraph``; для требований, которым
+            выбранная версия не удовлетворяет, выводится предупреждение.
     """
     for warning in repository.warnings:
         print(f"Предупреждение: {warning}", file=sys.stderr)
+    for owner, name, spec in conflicts(graph):
+        print(
+            f"Предупреждение: {owner} требует {name} {spec}, но в графе "
+            f"выбрана версия {graph.versions[name]}",
+            file=sys.stderr,
+        )
 
 
 def run_graph(config, stream):
@@ -133,7 +149,7 @@ def run_graph(config, stream):
     repository, graph = make_graph(config)
     print_lines(graph_lines(graph), stream)
     print_lines(cycle_lines(graph, find_cycles(graph)), stream)
-    print_warnings(repository)
+    print_warnings(repository, graph)
 
 
 def run_load_order(config, stream):
@@ -152,7 +168,7 @@ def run_load_order(config, stream):
     if cycles:
         print_lines(cycle_lines(graph, cycles), stream)
         print("Порядок внутри циклов выбран условно.", file=stream)
-    print_warnings(repository)
+    print_warnings(repository, graph)
 
 
 def run_compare(config, stream):
@@ -172,13 +188,88 @@ def run_compare(config, stream):
     lock = run_npm_lock(config.package_name, config.version, config.repository)
     result = compare_graph(graph, lock_versions(lock))
     print_lines(comparison_lines(graph, result), stream)
-    print_warnings(repository)
+    print_lines(edge_lines(graph, lock_edges(lock)), stream)
+    print_warnings(repository, graph)
+
+
+def run_reverse(config, stream):
+    """Выводит обратные зависимости пакета ``target``.
+
+    Args:
+        config: объект ``Config`` с заданным ``target``.
+        stream: поток вывода.
+
+    Raises:
+        ConfigError: если ``target`` не входит в граф.
+        RepositoryError: если данные получить не удалось.
+    """
+    repository, graph = make_graph(config)
+    if config.target not in graph.versions:
+        raise ConfigError(
+            [f"target: пакет {config.target} не входит в граф зависимостей"]
+        )
+    found = all_dependents(graph, config.target)
+    print_lines(reverse_lines(graph, config.target, found), stream)
+    print_warnings(repository, graph)
+
+
+def d2_text(graph):
+    """Формирует D2-описание графа с выделением циклов.
+
+    Args:
+        graph: объект ``DependencyGraph``.
+
+    Returns:
+        Текст на языке D2.
+    """
+    return to_d2(graph, cycle_edges(graph))
+
+
+def run_d2(config, stream):
+    """Выводит D2-описание графа на экран.
+
+    Args:
+        config: объект ``Config``.
+        stream: поток вывода.
+
+    Raises:
+        RepositoryError: если данные получить не удалось.
+    """
+    repository, graph = make_graph(config)
+    stream.write(d2_text(graph))
+    print_warnings(repository, graph)
+
+
+def run_image(config, stream):
+    """Сохраняет D2-описание и PNG-изображение графа.
+
+    D2-файл создается рядом с изображением и отличается расширением.
+
+    Args:
+        config: объект ``Config``.
+        stream: поток вывода.
+
+    Raises:
+        RepositoryError: если данные получить не удалось.
+        RenderError: если файлы создать не удалось.
+    """
+    repository, graph = make_graph(config)
+    d2_path = os.path.splitext(config.output_file)[0] + ".d2"
+    write_text(d2_path, d2_text(graph))
+    render_png(d2_path, config.output_file)
+    print(f"D2-описание сохранено: {d2_path}", file=stream)
+    print(f"Изображение сохранено: {config.output_file}", file=stream)
+    print_lines(cycle_lines(graph, find_cycles(graph)), stream)
+    print_warnings(repository, graph)
 
 
 HANDLERS = {
     "graph": run_graph,
     "load-order": run_load_order,
     "compare": run_compare,
+    "d2": run_d2,
+    "image": run_image,
+    "reverse": run_reverse,
 }
 
 
@@ -204,4 +295,7 @@ def main(argv=None):
     except RepositoryError as exc:
         print(f"Ошибка репозитория: {exc}", file=sys.stderr)
         return EXIT_REPOSITORY_ERROR
+    except RenderError as exc:
+        print(f"Ошибка визуализации: {exc}", file=sys.stderr)
+        return EXIT_RENDER_ERROR
     return EXIT_OK

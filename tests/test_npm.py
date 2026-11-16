@@ -2,6 +2,7 @@
 
 import unittest
 
+from depviz.dependency import Dependency
 from depviz.errors import RepositoryError
 from depviz.fetch import fetch_json
 from depviz.npm import NpmRepository, read_dependencies
@@ -164,7 +165,8 @@ class TestResolve(unittest.TestCase):
         """Неподдерживаемые зависимости пропускаются с предупреждением."""
         repo = self.make()
         self.assertEqual(
-            repo.dependencies("p", "1.4.0"), [("dep", "1.4.0")]
+            repo.dependencies("p", "1.4.0"),
+            [Dependency("dep", "1.4.0", "^1.0.0")],
         )
         self.assertEqual(len(repo.warnings), 1)
         self.assertIn("ext", repo.warnings[0])

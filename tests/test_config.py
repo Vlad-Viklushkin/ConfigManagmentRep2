@@ -14,6 +14,7 @@ from depviz.config import (
 from depviz.errors import ConfigError
 from helpers import VALID_TOML, write_temp
 
+MODES_WITHOUT_TARGET = ("graph", "load-order", "compare", "d2", "image")
 VALID_RAW = {
     "package_name": "express",
     "repository": "https://registry.npmjs.org",
@@ -71,7 +72,27 @@ class TestBuildConfig(unittest.TestCase):
     def test_as_pairs_order(self):
         """Параметры перечисляются в фиксированном порядке."""
         keys = [key for key, _ in build_config(dict(VALID_RAW)).as_pairs()]
-        self.assertEqual(keys, list(PARAM_NAMES))
+        self.assertEqual(keys, list(PARAM_NAMES[:-1]))
+
+    def test_target_in_pairs_when_set(self):
+        """Заданный target выводится последним."""
+        raw = dict(VALID_RAW, mode="reverse", target="debug")
+        pairs = build_config(raw).as_pairs()
+        self.assertEqual(pairs[-1], ("target", "debug"))
+        self.assertEqual([key for key, _ in pairs], list(PARAM_NAMES))
+
+    def test_target_required_for_reverse(self):
+        """Режим reverse без target - ошибка конфигурации."""
+        with self.assertRaises(ConfigError) as ctx:
+            build_config(dict(VALID_RAW, mode="reverse"))
+        self.assertIn("target", str(ctx.exception))
+
+    def test_target_validated_by_mode(self):
+        """target проверяется так же, как имя пакета."""
+        raw = dict(VALID_RAW, mode="reverse", target="Not Valid")
+        with self.assertRaises(ConfigError) as ctx:
+            build_config(raw)
+        self.assertIn("target: недопустимое имя", str(ctx.exception))
 
     def test_mode_defaults_to_graph(self):
         """Параметр mode необязателен, по умолчанию graph."""
@@ -79,7 +100,7 @@ class TestBuildConfig(unittest.TestCase):
 
     def test_mode_values(self):
         """Допустимые режимы принимаются."""
-        for mode in ("graph", "load-order", "compare"):
+        for mode in MODES_WITHOUT_TARGET:
             with self.subTest(mode=mode):
                 raw = dict(VALID_RAW, mode=mode)
                 self.assertEqual(build_config(raw).mode, mode)

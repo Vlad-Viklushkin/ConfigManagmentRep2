@@ -180,3 +180,59 @@ def run_npm_lock(name, version, registry, runner=subprocess.run):
             raise RepositoryError(
                 f"не удалось прочитать {LOCK_NAME}: {exc}"
             ) from None
+
+
+def lock_edges(lock):
+    """Извлекает связи "пакет -> зависимость" из package-lock.json.
+
+    Args:
+        lock: разобранное содержимое lock-файла (lockfileVersion 2+).
+
+    Returns:
+        Множество пар (имя пакета, имя зависимости); версии не
+        различаются, корневой проект не учитывается.
+
+    Raises:
+        RepositoryError: если в файле нет раздела packages.
+    """
+    packages = lock.get("packages")
+    if not isinstance(packages, dict):
+        raise RepositoryError(
+            "в package-lock.json нет раздела packages (нужен npm 7+)"
+        )
+    edges = set()
+    for path, info in packages.items():
+        if not path:
+            continue
+        name = info.get("name") or path.rsplit(NODE_MODULES, 1)[-1]
+        for dep in info.get("dependencies") or {}:
+            edges.add((name, dep))
+    return edges
+
+
+def edge_lines(graph, installed_edges):
+    """Формирует строки сравнения связей графа со связями npm.
+
+    Args:
+        graph: объект ``DependencyGraph``.
+        installed_edges: результат ``lock_edges``.
+
+    Returns:
+        Список строк.
+    """
+    ours = {
+        (source, target)
+        for source, targets in graph.edges.items()
+        for target in targets
+    }
+
+    def show(pairs):
+        """Форматирует набор связей одной строкой."""
+        text = ", ".join(f"{a} -> {b}" for a, b in sorted(pairs))
+        return text or "нет"
+
+    return [
+        f"Связей: depviz={len(ours)}, npm={len(installed_edges)}",
+        "Связи только в depviz: " + show(ours - installed_edges),
+        "Связи только в npm: " + show(installed_edges - ours),
+    ]

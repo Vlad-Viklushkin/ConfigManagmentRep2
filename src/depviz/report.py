@@ -58,3 +58,33 @@ def order_lines(graph, order):
         suffix = " (корень)" if name == graph.root else ""
         lines.append(f"{number:>3}. {graph.label(name)}{suffix}")
     return lines
+
+
+def reverse_lines(graph, target, dependents):
+    """Формирует строки с обратными зависимостями пакета.
+
+    Args:
+        graph: объект ``DependencyGraph``.
+        target: имя пакета, чьи обратные зависимости выводятся.
+        dependents: результат ``all_dependents``.
+
+    Returns:
+        Список строк: заголовок, прямые зависимые с требованиями,
+        все зависимые и самое строгое требование к пакету.
+    """
+    direct = graph.dependents(target)
+    lines = [
+        f"Обратные зависимости {graph.label(target)} в графе "
+        f"{graph.label(graph.root)}: прямых {len(direct)}, "
+        f"всего {len(dependents)}"
+    ]
+    for owner in direct:
+        spec = graph.requirement_from(owner, target)
+        lines.append(f"  {graph.label(owner)} -> {target} (требует {spec})")
+    if not direct:
+        lines.append("  прямых зависимых нет")
+    if dependents:
+        names = ", ".join(graph.label(name) for name in dependents)
+        lines.append(f"Все зависимые (по уровням обхода): {names}")
+    lines.append(f"Самое строгое требование: {graph.requirement(target)}")
+    return lines

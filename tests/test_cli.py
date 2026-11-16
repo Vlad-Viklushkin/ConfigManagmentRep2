@@ -5,12 +5,13 @@ import io
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
 from depviz import cli
 from fake_registry import packument, start_registry
-from helpers import VALID_TOML, with_option, write_temp
+from helpers import VALID_TOML, read_text, with_option, write_temp
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -350,9 +351,18 @@ class TestModes(unittest.TestCase):
         lock = {
             "packages": {
                 "": {},
-                "node_modules/pkg": {"version": "2.0.0"},
-                "node_modules/left": {"version": "1.1.0"},
-                "node_modules/right": {"version": "2.1.5"},
+                "node_modules/pkg": {
+                    "version": "2.0.0",
+                    "dependencies": {"left": "^1", "right": "~2.1"},
+                },
+                "node_modules/left": {
+                    "version": "1.1.0",
+                    "dependencies": {"right": "^2"},
+                },
+                "node_modules/right": {
+                    "version": "2.1.5",
+                    "dependencies": {"left": "^1"},
+                },
                 "node_modules/extra": {"version": "1.0.0"},
             }
         }
@@ -362,6 +372,8 @@ class TestModes(unittest.TestCase):
         self.assertIn("Пакетов: depviz=3, npm=4", out)
         self.assertIn("Только в npm: extra", out)
         self.assertIn("Различия версий: нет", out)
+        self.assertIn("Связей: depviz=4, npm=4", out)
+        self.assertIn("Связи только в npm: нет", out)
 
     def test_compare_npm_error(self):
         """Ошибка npm превращается в код 3."""
@@ -373,6 +385,83 @@ class TestModes(unittest.TestCase):
             code, _, err = run_main("-c", path)
         self.assertEqual(code, cli.EXIT_REPOSITORY_ERROR)
         self.assertIn("npm не найден", err)
+
+
+class TestVisualization(unittest.TestCase):
+    """Режимы d2 и image (этап 5)."""
+
+    def test_d2_mode_prints_text(self):
+        """Режим d2 выводит текст на языке D2."""
+        code, out, _ = run_main("-c", "examples/test_cases/cycle/d2.toml")
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertTrue(out.startswith("direction: right\n"))
+        self.assertIn('n0: "A\\nтребование: 1.0.0" {', out)
+        self.assertIn('n1: "B\\nтребование: *"', out)
+        self.assertIn("n2 -> n0: {", out)
+
+    def test_d2_mode_real_registry(self):
+        """В реальном режиме подписи содержат версии."""
+        registry = start_registry(self, REGISTRY)
+        path = with_option(
+            self, registry_config(self, registry.url), 'mode = "d2"'
+        )
+        code, out, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_OK, err)
+        self.assertIn('"pkg@2.0.0\\nтребование: 2.0.0"', out)
+        self.assertIn('"left@1.1.0\\nтребование: ^1.0.0"', out)
+
+    def test_d2_mode_shows_strictest_requirement(self):
+        """У пакета с двумя требованиями показано самое строгое."""
+        registry = start_registry(self, REGISTRY)
+        path = with_option(
+            self, registry_config(self, registry.url), 'mode = "d2"'
+        )
+        _, out, _ = run_main("-c", path)
+        self.assertIn('"right@2.1.5\\nтребование: ~2.1.0"', out)
+        self.assertNotIn("требование: ^2.0.0", out)
+
+    def test_image_mode_writes_files(self):
+        """Режим image создает D2-файл и вызывает d2 для PNG."""
+        with tempfile.TemporaryDirectory() as directory:
+            png = os.path.join(directory, "graph.png")
+            text = read_text("examples/test_cases/diamond/config.toml")
+            text = text.replace("diamond.png", png.replace("\\", "/"))
+            path = write_temp(self, text + 'mode = "image"\n')
+            with mock.patch("depviz.cli.render_png") as render:
+                code, out, err = run_main("-c", path)
+            self.assertEqual(code, cli.EXIT_OK, err)
+            d2_path = os.path.join(directory, "graph.d2")
+            render.assert_called_once_with(d2_path, png)
+            self.assertIn("direction: right", read_text(d2_path))
+            self.assertIn(png, out)
+            self.assertIn("Циклические зависимости: нет", out)
+
+    def test_image_mode_without_d2(self):
+        """Если d2 не установлен, код 4 и подсказка по установке."""
+        with tempfile.TemporaryDirectory() as directory:
+            png = os.path.join(directory, "graph.png")
+            text = read_text("examples/test_cases/chain/config.toml")
+            text = text.replace("chain.png", png.replace("\\", "/"))
+            path = write_temp(self, text + 'mode = "image"\n')
+            with mock.patch("depviz.render.shutil.which", return_value=None):
+                code, out, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_RENDER_ERROR)
+        self.assertEqual(out, "")
+        self.assertIn("Ошибка визуализации", err)
+        self.assertIn("d2lang.com", err)
+
+    def test_image_mode_d2_failure(self):
+        """Ошибка d2 превращается в код 4."""
+        error = cli.RenderError("d2 завершился с ошибкой: x")
+        with tempfile.TemporaryDirectory() as directory:
+            png = os.path.join(directory, "graph.png")
+            text = read_text("examples/test_cases/chain/config.toml")
+            text = text.replace("chain.png", png.replace("\\", "/"))
+            path = write_temp(self, text + 'mode = "image"\n')
+            with mock.patch("depviz.cli.render_png", side_effect=error):
+                code, _, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_RENDER_ERROR)
+        self.assertIn("Ошибка визуализации", err)
 
 
 class TestFormatValue(unittest.TestCase):
@@ -425,7 +514,7 @@ class TestEndToEnd(unittest.TestCase):
 
     def test_real_examples_are_valid(self):
         """Конфигурации реальных пакетов валидны."""
-        for group in ("real", "compare"):
+        for group in ("real", "compare", "image"):
             folder = os.path.join(ROOT, "examples", group)
             names = sorted(os.listdir(folder))
             self.assertTrue(names)
@@ -447,6 +536,80 @@ class TestEndToEnd(unittest.TestCase):
                 self.assertEqual(result.returncode, cli.EXIT_CONFIG_ERROR)
                 self.assertIn("Ошибка конфигурации", result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
+
+
+
+class TestReverseMode(unittest.TestCase):
+    """Режим reverse: обратные зависимости."""
+
+    def test_test_mode(self):
+        """Обратные зависимости пакета тестового репозитория."""
+        path = with_option(
+            self,
+            "examples/test_cases/diamond/config.toml",
+            'mode = "reverse"\ntarget = "D"',
+        )
+        code, out, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_OK, err)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "Обратные зависимости D в графе A: прямых 2, всего 3",
+                "  B -> D (требует *)",
+                "  C -> D (требует *)",
+                "Все зависимые (по уровням обхода): B, C, A",
+                "Самое строгое требование: *",
+            ],
+        )
+
+    def test_real_registry(self):
+        """Обратные зависимости с требованиями в реальном режиме."""
+        registry = start_registry(self, REGISTRY)
+        path = with_option(
+            self,
+            registry_config(self, registry.url),
+            'mode = "reverse"\ntarget = "right"',
+        )
+        code, out, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_OK, err)
+        self.assertIn("pkg@2.0.0 -> right (требует ~2.1.0)", out)
+        self.assertIn("left@1.1.0 -> right (требует ^2.0.0)", out)
+        self.assertIn("Самое строгое требование: ~2.1.0", out)
+
+    def test_root_has_no_dependents(self):
+        """У корня нет прямых зависимых."""
+        path = with_option(
+            self,
+            "examples/test_cases/chain/config.toml",
+            'mode = "reverse"\ntarget = "A"',
+        )
+        code, out, _ = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertIn("прямых 0, всего 0", out)
+        self.assertIn("прямых зависимых нет", out)
+
+    def test_target_outside_graph(self):
+        """Пакет вне графа - ошибка конфигурации (код 1)."""
+        path = with_option(
+            self,
+            "examples/test_cases/disconnected/config.toml",
+            'mode = "reverse"\ntarget = "Y"',
+        )
+        code, out, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_CONFIG_ERROR)
+        self.assertEqual(out, "")
+        self.assertIn("не входит в граф", err)
+
+    def test_missing_target(self):
+        """Режим reverse без target - ошибка конфигурации."""
+        path = with_option(
+            self,
+            "examples/test_cases/chain/config.toml",
+            'mode = "reverse"',
+        )
+        code, _, err = run_main("-c", path)
+        self.assertEqual(code, cli.EXIT_CONFIG_ERROR)
+        self.assertIn("target", err)
 
 
 if __name__ == "__main__":

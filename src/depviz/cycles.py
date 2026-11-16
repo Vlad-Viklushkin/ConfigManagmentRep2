@@ -104,3 +104,25 @@ def find_cycles(graph):
         if component[1:] or component[0] in graph.edges[component[0]]:
             cycles.append(sorted(component, key=order.get))
     return sorted(cycles, key=lambda cycle: order[cycle[0]])
+
+
+def cycle_edges(graph):
+    """Находит связи, лежащие на циклах.
+
+    Args:
+        graph: объект ``DependencyGraph``.
+
+    Returns:
+        Множество пар (источник, цель): обе вершины связи входят в один
+        цикл, либо связь - зависимость пакета от самого себя.
+    """
+    group = {}
+    for index, cycle in enumerate(find_cycles(graph)):
+        for name in cycle:
+            group[name] = index
+    return {
+        (source, target)
+        for source, targets in graph.edges.items()
+        for target in targets
+        if source in group and group.get(target) == group[source]
+    }

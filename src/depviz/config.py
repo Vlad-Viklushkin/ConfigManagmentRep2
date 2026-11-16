@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from depviz.errors import ConfigError
 from depviz.validators import (
     DEFAULT_MODE,
+    REVERSE_MODE,
     validate_mode,
     validate_output_file,
     validate_package_name,
@@ -21,7 +22,8 @@ REQUIRED_PARAMS = (
     "version",
     "output_file",
 )
-PARAM_NAMES = REQUIRED_PARAMS + ("mode",)
+OPTIONAL_PARAMS = ("mode", "target")
+PARAM_NAMES = REQUIRED_PARAMS + OPTIONAL_PARAMS
 
 
 @dataclass(frozen=True)
@@ -30,11 +32,14 @@ class Config:
 
     Attributes:
         package_name: имя анализируемого пакета.
-        repository: URL репозитория или путь к файлу тестового репозитория.
+        repository: URL репозитория либо путь к файлу тестового
+            репозитория.
         test_mode: ``True`` - работа с файловым тестовым репозиторием.
         version: версия пакета.
         output_file: имя файла с изображением графа.
         mode: режим вывода результата (необязательный параметр).
+        target: пакет, чьи обратные зависимости выводит режим
+            ``reverse`` (необязательный параметр).
     """
 
     package_name: str
@@ -43,14 +48,17 @@ class Config:
     version: str
     output_file: str
     mode: str = DEFAULT_MODE
+    target: object = None
 
     def as_pairs(self):
         """Возвращает параметры как список пар (ключ, значение).
 
         Returns:
-            Список пар в порядке, определенном ``PARAM_NAMES``.
+            Список пар в порядке, определенном ``PARAM_NAMES``;
+            незаданный необязательный ``target`` пропускается.
         """
-        return [(name, getattr(self, name)) for name in PARAM_NAMES]
+        pairs = [(name, getattr(self, name)) for name in PARAM_NAMES]
+        return [(key, value) for key, value in pairs if value is not None]
 
 
 def read_toml(path):
@@ -63,17 +71,23 @@ def read_toml(path):
         Словарь с данными файла.
 
     Raises:
-        ConfigError: если файл недоступен или содержит некорректный TOML.
+        ConfigError: если файл недоступен или содержит неверный TOML.
     """
     try:
         with open(path, "rb") as stream:
             return tomllib.load(stream)
     except FileNotFoundError:
-        raise ConfigError([f"файл конфигурации не найден: {path}"])
+        raise ConfigError(
+            [f"файл конфигурации не найден: {path}"]
+        ) from None
     except OSError as exc:
-        raise ConfigError([f"не удалось прочитать {path}: {exc.strerror}"])
+        raise ConfigError(
+            [f"не удалось прочитать {path}: {exc.strerror}"]
+        ) from None
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
-        raise ConfigError([f"некорректный TOML в {path}: {exc}"])
+        raise ConfigError(
+            [f"некорректный TOML в {path}: {exc}"]
+        ) from None
 
 
 def _structure_problems(raw):
@@ -135,6 +149,27 @@ def raw_mode(problems, raw):
     return _check(problems, validate_mode, raw, "mode")
 
 
+def raw_target(problems, raw, test_mode, mode):
+    """Проверяет необязательный параметр target.
+
+    Args:
+        problems: список, в который добавляется описание проблемы.
+        raw: словарь с данными конфигурации.
+        test_mode: проверенное значение ``test_mode``.
+        mode: проверенное значение ``mode``.
+
+    Returns:
+        Имя пакета либо ``None``, если параметр не задан или неверен.
+    """
+    if "target" in raw:
+        return _check(
+            problems, validate_package_name, raw, "target", test_mode
+        )
+    if mode == REVERSE_MODE:
+        problems.append("target: обязателен при mode = \"reverse\"")
+    return None
+
+
 def build_config(raw):
     """Проверяет данные конфигурации и создает объект ``Config``.
 
@@ -149,6 +184,7 @@ def build_config(raw):
     """
     problems = _structure_problems(raw)
     mode = _check(problems, validate_test_mode, raw, "test_mode")
+    output_mode = raw_mode(problems, raw)
     values = {
         "package_name": _check(
             problems, validate_package_name, raw, "package_name", mode
@@ -161,7 +197,8 @@ def build_config(raw):
         "output_file": _check(
             problems, validate_output_file, raw, "output_file"
         ),
-        "mode": raw_mode(problems, raw),
+        "mode": output_mode,
+        "target": raw_target(problems, raw, mode, output_mode),
     }
     if problems:
         raise ConfigError(problems)

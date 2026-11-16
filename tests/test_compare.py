@@ -11,6 +11,16 @@ from depviz.errors import RepositoryError
 from depviz.filerepo import FileRepository, parse_packages
 from depviz.graph import build_graph
 
+EDGE_LOCK = {
+    "packages": {
+        "": {"dependencies": {"app": "1.0.0"}},
+        "node_modules/app": {"dependencies": {"left": "^1", "right": "^2"}},
+        "node_modules/left": {"version": "1.0.0"},
+        "node_modules/right": {"dependencies": {"left": "^1"}},
+        "node_modules/right/node_modules/left": {"dependencies": {"x": "1"}},
+    }
+}
+
 LOCK = {
     "lockfileVersion": 3,
     "packages": {
@@ -116,6 +126,53 @@ class TestCompareGraph(unittest.TestCase):
         result = compare.compare_graph(graph, {"app": {"1.0.0"}})
         lines = compare.comparison_lines(graph, result)
         self.assertEqual(lines[-1], "Различия версий: нет")
+
+
+class TestEdges(unittest.TestCase):
+    """Сравнение связей графа со связями npm."""
+
+    def test_lock_edges(self):
+        """Связи извлекаются по именам, корневой проект пропускается."""
+        self.assertEqual(
+            compare.lock_edges(EDGE_LOCK),
+            {
+                ("app", "left"),
+                ("app", "right"),
+                ("right", "left"),
+                ("left", "x"),
+            },
+        )
+
+    def test_old_lock_format(self):
+        """Lock-файл старого формата вызывает RepositoryError."""
+        with self.assertRaises(RepositoryError):
+            compare.lock_edges({})
+
+    def test_edge_report(self):
+        """Отчет перечисляет связи, найденные только одной стороной."""
+        graph = make_graph(
+            {"app": "1", "left": "1", "right": "2"},
+            {"app": ["left", "right"], "left": [], "right": ["app"]},
+        )
+        lines = compare.edge_lines(graph, compare.lock_edges(EDGE_LOCK))
+        self.assertEqual(lines[0], "Связей: depviz=3, npm=4")
+        self.assertEqual(
+            lines[1], "Связи только в depviz: right -> app"
+        )
+        self.assertEqual(
+            lines[2],
+            "Связи только в npm: left -> x, right -> left",
+        )
+
+    def test_edge_report_equal(self):
+        """Если связи совпадают, отчет сообщает об этом."""
+        graph = make_graph({"a": "1", "b": "1"}, {"a": ["b"], "b": []})
+        lock = {"packages": {"node_modules/a": {"dependencies": {"b": "1"}}}}
+        lines = compare.edge_lines(graph, compare.lock_edges(lock))
+        self.assertEqual(lines[1:], [
+            "Связи только в depviz: нет",
+            "Связи только в npm: нет",
+        ])
 
 
 class TestRunNpmLock(unittest.TestCase):

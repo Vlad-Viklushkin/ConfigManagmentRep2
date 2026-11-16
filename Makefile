@@ -3,7 +3,8 @@ CONFIG ?= config.toml
 
 export PYTHONPATH := src
 
-.PHONY: run show-config test demo demo-order compare demo-errors clean
+.PHONY: run show-config test demo demo-order demo-d2 demo-reverse images compare
+.PHONY: demo-errors clean
 
 run:
 	$(PYTHON) -m depviz --config $(CONFIG)
@@ -25,6 +26,24 @@ demo-order:
 		echo "== $$f"; \
 		$(PYTHON) -m depviz --config $$f; \
 	done; true
+
+demo-d2:
+	@for f in examples/test_cases/*/d2.toml; do \
+		echo "== $$f"; \
+		$(PYTHON) -m depviz --config $$f; \
+	done; true
+
+demo-reverse:
+	@for f in examples/test_cases/*/reverse.toml; do \
+		echo "== $$f"; \
+		$(PYTHON) -m depviz --config $$f; \
+	done; true
+
+images:
+	@for f in examples/image/*.toml; do \
+		echo "== $$f"; \
+		$(PYTHON) -m depviz --config $$f || exit 1; \
+	done
 
 compare:
 	$(PYTHON) -m depviz --config $(CONFIG)

@@ -3,6 +3,7 @@
 import re
 from urllib.parse import quote
 
+from depviz.dependency import Dependency
 from depviz.errors import RepositoryError
 from depviz.fetch import fetch_json
 from depviz.semver import max_satisfying, parse_range
@@ -174,7 +175,8 @@ class NpmRepository:
             version: точная версия пакета.
 
         Returns:
-            Список пар (имя зависимости, выбранная версия).
+            Список ``Dependency``: имя, выбранная версия и требование
+            пакета ``name`` к этой зависимости.
 
         Raises:
             RepositoryError: если данные получить не удалось.
@@ -183,7 +185,7 @@ class NpmRepository:
         declared = self.declared_dependencies(name, version)
         for dep, spec in declared.items():
             try:
-                result.append((dep, self.resolve(dep, spec)))
+                result.append(Dependency(dep, self.resolve(dep, spec), spec))
             except ValueError:
                 self.warnings.append(
                     f"пропущена зависимость {dep} пакета {name}@{version}: "

@@ -13,8 +13,9 @@ from depviz.semver import VERSION_RE
 MAX_NPM_NAME_LENGTH = 214
 URL_SCHEMES = ("http", "https")
 OUTPUT_EXTENSION = ".png"
-MODES = ("graph", "load-order", "compare")
+MODES = ("graph", "load-order", "compare", "d2", "image", "reverse")
 DEFAULT_MODE = "graph"
+REVERSE_MODE = "reverse"
 
 NPM_NAME_RE = re.compile(
     r"(@[a-z0-9-~][a-z0-9-._~]*/)?[a-z0-9-~][a-z0-9-._~]*"

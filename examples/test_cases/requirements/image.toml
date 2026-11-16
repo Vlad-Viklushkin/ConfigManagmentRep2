@@ -1,0 +1,6 @@
+package_name = "A"
+repository = "examples/test_cases/requirements/repo.txt"
+test_mode = true
+version = "1.0.0"
+output_file = "requirements.png"
+mode = "image"

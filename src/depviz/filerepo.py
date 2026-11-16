@@ -9,15 +9,47 @@
 Имя пакета - одна или несколько больших латинских букв. После
 двоеточия перечислены зависимости через пробел. Пустые строки и
 строки, начинающиеся с ``#``, игнорируются.
+
+После имени зависимости можно указать требование к версии через ``@``
+(``A: B@^1.0.0 C@>=2``); без него требование равно ``*``.
 """
 
 import re
 
+from depviz.dependency import Dependency
 from depviz.errors import RepositoryError
+from depviz.semver import parse_range
+from depviz.strict import ANY_VERSION
 
 LINE_RE = re.compile(r"(?P<name>[A-Z]+)\s*:(?P<deps>[^:]*)")
-NAME_RE = re.compile(r"[A-Z]+")
+DEP_RE = re.compile(r"(?P<name>[A-Z]+)(?:@(?P<spec>\S+))?")
 COMMENT_PREFIX = "#"
+
+
+def _parse_dependency(token, where):
+    """Разбирает одну зависимость вида ``B`` или ``B@^1.0.0``.
+
+    Args:
+        token: слово из списка зависимостей.
+        where: описание места строки для сообщений об ошибках.
+
+    Returns:
+        Объект ``Dependency`` без версии.
+
+    Raises:
+        RepositoryError: если имя или требование недопустимы.
+    """
+    match = DEP_RE.fullmatch(token)
+    if not match:
+        raise RepositoryError(f"{where}: недопустимое имя пакета '{token}'")
+    spec = match.group("spec") or ANY_VERSION
+    try:
+        parse_range(spec)
+    except ValueError:
+        raise RepositoryError(
+            f"{where}: недопустимое требование '{spec}' к версии"
+        ) from None
+    return Dependency(match.group("name"), None, spec)
 
 
 def _parse_line(text, where):
@@ -28,7 +60,7 @@ def _parse_line(text, where):
         where: описание места строки для сообщений об ошибках.
 
     Returns:
-        Кортеж (имя пакета, список зависимостей без повторов).
+        Кортеж (имя пакета, список ``Dependency`` без повторов).
 
     Raises:
         RepositoryError: если строка не соответствует формату.
@@ -36,15 +68,11 @@ def _parse_line(text, where):
     match = LINE_RE.fullmatch(text)
     if not match:
         raise RepositoryError(f"{where}: ожидается формат 'A: B C'")
-    deps = []
-    for dep in match.group("deps").split():
-        if not NAME_RE.fullmatch(dep):
-            raise RepositoryError(
-                f"{where}: недопустимое имя пакета '{dep}'"
-            )
-        if dep not in deps:
-            deps.append(dep)
-    return match.group("name"), deps
+    deps = {}
+    for token in match.group("deps").split():
+        dep = _parse_dependency(token, where)
+        deps.setdefault(dep.name, dep)
+    return match.group("name"), list(deps.values())
 
 
 def parse_packages(text, source="<текст>"):
@@ -55,7 +83,7 @@ def parse_packages(text, source="<текст>"):
         source: имя источника для сообщений об ошибках.
 
     Returns:
-        Словарь "имя пакета -> список зависимостей".
+        Словарь "имя пакета -> список ``Dependency``".
 
     Raises:
         RepositoryError: при синтаксической ошибке, повторном описании
@@ -79,7 +107,7 @@ def _check_references(packages, source):
     """Проверяет, что все зависимости описаны в файле.
 
     Args:
-        packages: словарь "имя пакета -> список зависимостей".
+        packages: словарь "имя пакета -> список ``Dependency``".
         source: имя источника для сообщений об ошибках.
 
     Raises:
@@ -87,9 +115,9 @@ def _check_references(packages, source):
     """
     for name, deps in packages.items():
         for dep in deps:
-            if dep not in packages:
+            if dep.name not in packages:
                 raise RepositoryError(
-                    f"{source}: пакет {dep} (зависимость {name}) "
+                    f"{source}: пакет {dep.name} (зависимость {name}) "
                     "не описан"
                 )
 
@@ -105,7 +133,7 @@ class FileRepository:
         """Создает репозиторий.
 
         Args:
-            packages: словарь "имя пакета -> список зависимостей".
+            packages: словарь "имя пакета -> список ``Dependency``".
         """
         self._packages = packages
         self.warnings = []
@@ -141,7 +169,8 @@ class FileRepository:
                 нет).
 
         Returns:
-            Список пар (имя зависимости, ``None``).
+            Список ``Dependency`` (версия ``None``, требование из файла
+            или ``*``).
 
         Raises:
             RepositoryError: если пакет не описан в файле.
@@ -150,4 +179,28 @@ class FileRepository:
             raise RepositoryError(
                 f"пакет {name} не описан в тестовом репозитории"
             )
-        return [(dep, None) for dep in self._packages[name]]
+        return list(self._packages[name])
+
+    def dependents(self, name):
+        """Возвращает обратные зависимости: кто напрямую требует пакет.
+
+        Просматривается весь файл, а не только граф одного пакета.
+
+        Args:
+            name: имя пакета.
+
+        Returns:
+            Список имен пакетов, у которых ``name`` - прямая зависимость.
+
+        Raises:
+            RepositoryError: если пакет не описан в файле.
+        """
+        if name not in self._packages:
+            raise RepositoryError(
+                f"пакет {name} не описан в тестовом репозитории"
+            )
+        return [
+            owner
+            for owner, deps in self._packages.items()
+            if any(dep.name == name for dep in deps)
+        ]

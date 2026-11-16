@@ -20,3 +20,7 @@ class ConfigError(Exception):
 
 class RepositoryError(Exception):
     """Ошибка получения данных из репозитория пакетов."""
+
+
+class RenderError(Exception):
+    """Ошибка создания D2-описания или изображения графа."""
